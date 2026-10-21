@@ -78,6 +78,8 @@ Folderss 플러그인: bin/Debug/net8.0-windows/MyPlugin.zip
 2. `플러그인 찾기…`로 같은 zip을 다시 등록합니다(같은 `id`라 교체됩니다).
 3. **Folderss를 재시작합니다.** 한 번 로드한 플러그인 DLL은 종료할 때까지 내릴 수 없어서, 재시작해야 새 버전이 로드됩니다.
 
+화면을 확인하거나 중단점을 걸 때마다 이 과정을 거칠 필요는 없습니다. Folderss 없이 플러그인을 띄우는 시험 호스트가 들어 있습니다([화면 시험과 디버깅](#화면-시험과-디버깅)).
+
 ---
 
 ## 폴더 구조
@@ -92,13 +94,20 @@ Folderss 플러그인: bin/Debug/net8.0-windows/MyPlugin.zip
 │       ├── MyPlugin.csproj      ← 빌드하면 zip까지 만든다 (PackPlugin 타깃)
 │       ├── plugin.json          ← 플러그인 정보
 │       └── MyPlugin.cs          ← 진입점 (IFolderssPlugin 구현)
+├── tests/
+│   └── MyPlugin.UiTests/        ← 화면 시험·디버깅용 시험 호스트 (Folderss 없이 플러그인을 띄움)
+│       ├── MyPluginHeadlessTests.cs ← 시험 예시. 화면을 바꾸면 여기를 고친다
+│       ├── Headless/            ← 시험 호스트 (zip 로드, 시험용 IPluginManager, 화면 조작·캡처)
+│       └── Themes/              ← Folderss 테마 사본 (색 7종 + 컨트롤 스타일)
+├── scripts/
+│   └── ui-test.ps1              ← 화면 시험을 숨은 데스크톱에서 실행
 └── contract/
     └── Folderss.PluginContract/ ← Folderss 계약(인터페이스) 사본. 컴파일용이며 zip에 넣지 않음
         ├── Folderss.PluginContract.csproj
         └── PluginContracts.cs
 ```
 
-**여러분이 고칠 곳은 `src/MyPlugin/`뿐입니다.** `contract/`는 Folderss가 계약을 갱신할 때만 교체합니다([계약 사본 관리](#계약-사본-관리)).
+**여러분이 고칠 곳은 `src/MyPlugin/`과, 화면을 바꿀 때 함께 고치는 `tests/MyPlugin.UiTests/MyPluginHeadlessTests.cs`입니다.** `contract/`는 Folderss가 계약을 갱신할 때만 교체합니다([계약 사본 관리](#계약-사본-관리)).
 
 ---
 
@@ -247,6 +256,7 @@ UI 스레드에서 난 예외와 `Initialize`/`CreateView`의 예외는 Folderss
 | `MyPlugin.cs`의 `namespace MyPlugin`, `class MyPlugin` | `namespace OrderForm`, `class OrderFormPlugin` |
 | `plugin.json`의 `"assembly"` | `"OrderForm.dll"` |
 | `plugin.json`의 `"type"` | `"OrderForm.OrderFormPlugin"` (네임스페이스.클래스) |
+| `tests/MyPlugin.UiTests/MyPlugin.UiTests.csproj`의 `<PluginName>` | `<PluginName>OrderForm</PluginName>` — 화면 시험이 빌드하고 불러올 플러그인. 시험 프로젝트 자체 이름은 그대로 둬도 됩니다 |
 
 ---
 
@@ -295,10 +305,86 @@ git push origin v1.1.0
 - 태그와 `version`이 다르면 빌드가 실패하고 릴리스는 만들어지지 않습니다. `plugin.json`을 고친 뒤 태그를 다시 붙이세요.
 - 플러그인 폴더 이름을 바꿔도(`src/<이름>/`) 그대로 동작합니다. 다만 `src` 아래 `plugin.json`은 하나만 있어야 합니다.
 - 빌드는 Ubuntu 러너에서 합니다. WPF 플러그인이지만 `EnableWindowsTargeting` 설정 덕분에 컴파일은 Linux에서도 됩니다. 실행은 Windows에서만 됩니다.
+- CI는 플러그인 프로젝트만 빌드합니다. 화면 시험(`tests/MyPlugin.UiTests`)은 Windows 데스크톱이 있어야 돌아서 CI에서 실행하지 않습니다. 릴리스 전에 직접 `scripts/ui-test.ps1`을 돌리세요.
 
 ---
 
-## 디버깅
+## 화면 시험과 디버깅
+
+`tests/MyPlugin.UiTests`는 Folderss 대신 플러그인을 띄우는 **시험 호스트**입니다. 빌드한 zip을 풀어 Folderss와 같은 방식(플러그인 전용 로드 컨텍스트, 계약 DLL은 공유)으로 불러 `Initialize` → `CreateView`를 Folderss 팝업과 같은 창(900×600, 제목은 `name`, 테마 연결)에 담습니다. Folderss 테마 7종과 컨트롤 스타일 사본을 입혀서 버튼·콤보·목록 모양도 Folderss와 같습니다.
+
+시험 프로젝트를 빌드하면 플러그인도 같은 구성으로 빌드되어 zip이 새로 만들어집니다. Folderss에 다시 등록하거나 재시작할 필요가 없습니다.
+
+### 자동 시험 (숨은 데스크톱)
+
+```powershell
+pwsh scripts/ui-test.ps1                                         # 빌드 → 숨은 데스크톱에서 시험
+pwsh scripts/ui-test.ps1 -Filter "FullyQualifiedName~Themes"     # 일부만
+pwsh scripts/ui-test.ps1 -Configuration Release                  # 배포할 Release 빌드로
+```
+
+- 숨은 데스크톱(Windows `CreateDesktop`, 화면 전환 없음)에서 돌아서 **작업 중인 화면에 창이 뜨지 않고** 마우스·키보드·포커스를 건드리지 않습니다. 시험 창이 사용자 화면에 하나라도 뜨면 실패로 알립니다.
+- 캡처(PNG)는 마지막에 출력되는 `…\folderss-uitest\MyPlugin\run-<시각>\shots` 폴더에, 전체 기록은 그 위 폴더의 `ui-test-<시각>.log`에 남습니다.
+- 디버거 없이 `dotnet test`나 테스트 탐색기 **[실행]** 으로 돌리면 화면 시험은 모두 건너뜁니다(작업 중인 화면에 창을 띄우지 않으려고).
+- PowerShell 7(`pwsh`)이 없으면 `powershell -ExecutionPolicy Bypass -File scripts/ui-test.ps1`로 실행합니다.
+
+### Visual Studio에서 디버깅
+
+1. 테스트 탐색기에서 `MyPluginHeadlessTests.OpenView`를 오른쪽 클릭 → **디버그**.
+2. 플러그인 창이 화면에 뜹니다. `src/MyPlugin`에 건 중단점에 걸리고, 창을 직접 조작해 볼 수 있습니다.
+3. 창을 닫으면 시험이 끝납니다.
+
+다른 시험도 **디버그**로 실행하면 화면에 창을 띄우고 돕니다(창은 시험이 끝나면 닫힘).
+
+### 시험 쓰기
+
+예시는 `tests/MyPlugin.UiTests/MyPluginHeadlessTests.cs`입니다. 화면을 바꾸면 그 흐름을 시험에 넣으세요.
+
+```csharp
+[UiFact]
+public async Task Search_ShowsResults()
+{
+    var ui = UiThread.Instance;                     // WPF UI 스레드(시험 코드는 다른 스레드에서 돈다)
+    var plugin = PluginUnderTest.Load(ui);          // zip 로드 + Initialize (프로세스에 한 번, Folderss처럼)
+    plugin.Manager.SetSetting("lastQuery", "abc");  // 필요하면 설정을 미리 넣는다
+    var window = ui.Run(() => plugin.OpenView());   // ⋯ 메뉴 > 플러그인으로 연 것과 같다
+    try
+    {
+        var button = await ui.WaitFor(() => Ui.ById<Button>(window, "SearchButton"), TimeSpan.FromSeconds(30), "검색 버튼");
+        ui.Run(() => Ui.Click(button));
+        await ui.WaitUntil(() => Ui.ById<ListBox>(window, "ResultList").Items.Count > 0, TimeSpan.FromSeconds(30), "검색 결과");
+        ui.Run(() => Ui.Snap(window, plugin.ShotFolder, "search"));
+        Assert.Empty(ui.TakeErrors());              // UI 스레드에서 처리되지 않은 예외가 없어야 한다
+    }
+    finally
+    {
+        ui.Run(() => Ui.Close(window));
+    }
+}
+```
+
+| 규칙 | 이유 |
+|---|---|
+| 화면 요소에 `AutomationProperties.SetAutomationId(요소, "이름")`을 주고 `Ui.ById`로 찾는다 | 문구를 바꿔도 시험이 깨지지 않습니다. 플러그인 형식은 다른 로드 컨텍스트에 있어 시험이 직접 쓸 수 없습니다(Folderss 안과 같은 조건) |
+| UI 요소는 `ui.Run(...)` 안에서만 만진다 | WPF 요소를 UI 스레드 밖에서 읽거나 바꾸면 예외가 납니다 |
+| 누른 결과는 `ui.WaitUntil`/`ui.WaitFor`로 기다린다 | 자동화 Invoke는 디스패처에 맡겨져서 같은 `ui.Run` 안에서는 아직 반영되지 않습니다 |
+| 모달 창(`ShowDialog`, 파일 대화상자)을 여는 버튼은 `ui.Post`로 누른다 | `ui.Run`으로 누르면 모달이 닫힐 때까지 시험이 멈춥니다. Windows 파일 대화상자는 `NativeDialogs.Open`/`SaveAs`로 채웁니다 |
+| 키는 `Ui.Focus` 후 `Ui.Press`(Ctrl·Shift·Alt 포함)·`Ui.TypeText` | 키 입력을 보내지 않고 요소에 키 이벤트를 냅니다. Ctrl+C·X·V는 사용자 클립보드를 덮으므로 시험하지 않습니다 |
+| 체크 상자는 `Ui.ClickToggle` | 값만 바꾸면 `Click` 처리기가 돌지 않습니다 |
+| 테마를 바꾼 시험은 끝에 `plugin.ApplyTheme("Black")` | 시험들이 UI 스레드와 테마를 같이 씁니다 |
+
+시험 호스트(`TestPluginManager`)가 `IPluginManager`를 대신하는 방식:
+
+| API | 시험 호스트 |
+|---|---|
+| `GetSetting`·`SetSetting` | 실행 폴더의 `plugin-data\settings.json` (실행마다 빈 상태에서 시작) |
+| `GetAppSettings` | `Manager.AppSettings` — 기본은 `theme`=`Black`이고 `plugin.ApplyTheme(...)`가 바꿉니다. 다른 키는 시험에서 넣습니다 |
+| `CreateFolderPanel` | 폴더 안 항목 이름만 보이는 목록(AutomationId `FolderPanelList`). 시험은 `Manager.FolderPanels[0].NavigateTo(...)`나 목록 선택으로 조작합니다 |
+| `AddSettingsPage` | `Manager.SettingsPages`에 모아 둡니다 |
+
+Folderss 본체 기능(메인 창, 폴더 패널의 파일 열기, 본체 단축키 등)은 없습니다. 최종 확인은 Folderss에 등록해서 합니다.
+
+### Folderss 안에서 디버깅
 
 1. 빌드하고 zip을 등록합니다.
 2. Visual Studio에서 **디버그 > 프로세스에 연결 > `Folderss.exe`** 를 고릅니다.
@@ -325,6 +411,8 @@ git push origin v1.1.0
 | 메뉴에 플러그인이 안 보임 | 설정 > 플러그인 목록. "읽지 못한 zip n개"가 있으면 툴팁에 이유가 있음 |
 | 고친 코드가 반영되지 않음 | zip을 다시 등록하고 **Folderss를 재시작**했는지 |
 | 어두운 테마에서 일부 컨트롤만 흰색 | 테마 리소스 키를 연결했는지 ([테마 색 맞추기](#테마-색-맞추기)) |
+| 화면 시험이 모두 "건너뜀" | `dotnet test`나 테스트 탐색기 [실행]으로 돌렸는지. `scripts/ui-test.ps1`로 돌리거나 **디버그**로 실행하세요 |
+| 화면 시험이 "플러그인 zip이 없습니다"로 건너뜀 | 시험 프로젝트의 `<PluginName>`이 `src/<이름>/<이름>.csproj`와 같은지 ([이름 전체 바꾸기](#이름-전체-바꾸기)) |
 
 ---
 

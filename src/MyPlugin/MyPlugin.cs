@@ -1,5 +1,6 @@
 using Folderss.Plugins;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 
 namespace MyPlugin
@@ -36,6 +37,8 @@ namespace MyPlugin
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 0, 12)
             };
+            // 화면 시험(tests/MyPlugin.UiTests)은 글 대신 AutomationId로 요소를 찾는다 — 문구를 바꿔도 시험이 깨지지 않는다.
+            AutomationProperties.SetAutomationId(title, "TitleText");
             DockPanel.SetDock(title, Dock.Top);
             root.Children.Add(title);
 
@@ -44,6 +47,7 @@ namespace MyPlugin
                 Text = "여기에 화면을 만드세요.\n플러그인 ID: " + _manager.PluginId,
                 TextWrapping = TextWrapping.Wrap
             };
+            AutomationProperties.SetAutomationId(body, "BodyText");
             // 색은 고정값 대신 Folderss 테마 리소스 키에 연결한다 (테마를 바꾸면 함께 바뀜).
             body.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryText");
             root.Children.Add(body);
