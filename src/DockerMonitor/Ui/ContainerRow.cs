@@ -16,6 +16,8 @@ namespace DockerMonitor.Ui
         public string Status { get; private set; }
         public string Ports { get; private set; }
         public string Project { get; private set; }
+        public string Service { get; private set; }
+        public System.Collections.Generic.List<ComposeDependency> DependsOn { get; private set; }
         public string Cpu { get; private set; }
         public double CpuValue { get; private set; }
         public string Memory { get; private set; }
@@ -27,6 +29,8 @@ namespace DockerMonitor.Ui
         public bool CpuHot => CpuValue >= 80;
         public bool MemHot => MemValue >= 80;
 
+        public ComposeTarget ToTarget() => new ComposeTarget { Id = Id, Project = Project, Service = Service, DependsOn = DependsOn };
+
         public void Update(ContainerInfo c)
         {
             Id = c.Id;
@@ -36,6 +40,8 @@ namespace DockerMonitor.Ui
             Status = c.Status;
             Ports = c.Ports;
             Project = c.Project ?? "";
+            Service = c.Service ?? "";
+            DependsOn = c.DependsOn ?? new System.Collections.Generic.List<ComposeDependency>();
             Unhealthy = c.Status?.Contains("unhealthy") == true;
             if (c.HasStats)
             {

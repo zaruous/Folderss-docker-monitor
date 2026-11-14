@@ -602,37 +602,55 @@ namespace DockerMonitor.Ui
                 var ssh = _ssh;
                 if (rows.Count == 0 || ssh == null) return;
                 var what = rows.Count == 1 ? rows[0].Name : $"{rows.Count}개";
+                // compose 의존 순서: 시작은 의존 대상부터, 중지는 반대로(ComposeOrder)
+                var steps = ComposeOrder.Plan(rows.Select(x => x.ToTarget()).ToList(), action);
+                var nameOf = rows.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Name);
                 if (action != "start")
                 {
-                    var names = string.Join("\n", rows.Take(15).Select(r => "  · " + r.Name)) + (rows.Count > 15 ? $"\n  … 외 {rows.Count - 15}개" : "");
-                    var text = rows.Count == 1 ? $"{rows[0].Name} 컨테이너를 {label}할까요?" : $"컨테이너 {rows.Count}개를 {label}할까요?\n\n{names}";
+                    var text = rows.Count == 1 ? $"{rows[0].Name} 컨테이너를 {label}할까요?"
+                             : $"컨테이너 {rows.Count}개를 {label}할까요?\n\n{StepList(steps, nameOf)}";
                     if (MessageBox.Show(Window.GetWindow(this), text, "Docker 모니터", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
                         return;
                 }
                 _status.Text = $"{what} {label} 중...";
-                // 한 채널에서 차례로 — 컨테이너당 최대 60초
-                var r = await ssh.RunAsync(RemoteScript.ContainerActions(rows.Select(x => x.Id), action), TimeSpan.FromSeconds(30 + 60 * rows.Count));
-                var codes = RemoteScript.ParseActionResults(r.Output);
-                var failed = rows.Where(x => !codes.TryGetValue(x.Id, out var c) || (c != "204" && c != "304"))
-                                 .Select(x => $"{x.Name}({(codes.TryGetValue(x.Id, out var c) ? "HTTP " + c : "응답 없음")})").ToList();
-                if (rows.Count == 1)
+                // 한 채널에서 차례로 — 조작당 최대 60초, 건강 대기는 최대 HealthWaitSeconds
+                int waits = steps.Count(s => s.Action == ComposeOrder.WaitHealthy);
+                var timeout = TimeSpan.FromSeconds(30 + 60 * (steps.Count - waits) + RemoteScript.HealthWaitSeconds * waits);
+                var r = await ssh.RunAsync(RemoteScript.ContainerSteps(steps), timeout);
+                var results = RemoteScript.ParseStepResults(r.Output);
+
+                var failed = new System.Collections.Generic.List<string>();
+                for (int i = 0; i < steps.Count; i++)
                 {
-                    var code = codes.TryGetValue(rows[0].Id, out var c1) ? c1 : "";
-                    _status.Text = code == "204" ? $"{what} {label} 완료"
-                                 : code == "304" ? $"{what} 이미 그 상태입니다"
-                                 : $"{what} {label} 실패 ({(code == "" ? "응답 없음" : "HTTP " + code)}) {r.Error}".Trim();
+                    var name = nameOf[steps[i].Id];
+                    if (i >= results.Count) { failed.Add($"{name}({StepLabel(steps[i].Action)} 응답 없음)"); break; }
+                    var res = results[i].Result;
+                    if (!RemoteScript.StepSucceeded(res))
+                        failed.Add(res == "timeout" ? $"{name}(healthy 대기 시간 초과)" : $"{name}({StepLabel(steps[i].Action)} HTTP {res})");
                 }
+                if (rows.Count == 1 && failed.Count == 0 && results.Count == 1 && results[0].Result == "304")
+                    _status.Text = $"{what} 이미 그 상태입니다";
+                else if (failed.Count == 0)
+                    _status.Text = $"{what} {label} 완료";
                 else
-                {
-                    _status.Text = failed.Count == 0 ? $"{what} {label} 완료"
-                                 : $"{label}: {rows.Count - failed.Count}/{rows.Count}개 완료, 실패 " + string.Join(", ", failed);
-                }
+                    _status.Text = $"{what} {label} 중 실패: " + string.Join(", ", failed) + (string.IsNullOrWhiteSpace(r.Error) ? "" : " — " + r.Error.Trim());
                 await RefreshAsync();
             }
             catch (Exception ex)
             {
                 _status.Text = $"{label} 실패: " + Describe(ex);
             }
+        }
+
+        private static string StepLabel(string action) =>
+            action == "start" ? "시작" : action == "stop" ? "중지" : action == "restart" ? "재시작" : "healthy 대기";
+
+        /// <summary>확인 창에 보일 실행 순서. 길면 앞부분만.</summary>
+        private static string StepList(System.Collections.Generic.List<ContainerStep> steps, System.Collections.Generic.Dictionary<string, string> nameOf)
+        {
+            var lines = steps.Select((s, i) => $"  {i + 1}. {nameOf[s.Id]} {StepLabel(s.Action)}").ToList();
+            const int max = 20;
+            return "실행 순서:\n" + string.Join("\n", lines.Take(max)) + (lines.Count > max ? $"\n  … 외 {lines.Count - max}단계" : "");
         }
 
         private async Task ShowLogsAsync()

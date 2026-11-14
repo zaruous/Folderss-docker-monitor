@@ -38,35 +38,60 @@ namespace DockerMonitor.Monitoring
         });
 
         public const string ComposeProjectLabel = "com.docker.compose.project";
-        static readonly HashSet<string> Actions = new HashSet<string> { "start", "stop", "restart" };
+        public const string ComposeServiceLabel = "com.docker.compose.service";
+        public const string ComposeDependsOnLabel = "com.docker.compose.depends_on";
+        static readonly HashSet<string> Actions = new HashSet<string> { "start", "stop", "restart", ComposeOrder.WaitHealthy };
+
+        /// <summary>건강해지기를 기다리는 최대 시간(초).</summary>
+        public const int HealthWaitSeconds = 90;
 
         /// <summary>
-        /// 컨테이너 여러 개에 같은 조작을 차례로 한다(exec 채널 하나). 출력은 한 줄에 "id HTTP코드".
+        /// 조작 단계를 차례로 실행한다(exec 채널 하나). 출력은 단계마다 한 줄 "id 조작 결과".
+        /// 결과는 HTTP 코드(204 완료·304 이미 그 상태), wait-healthy 는 healthy 또는 timeout.
         /// id 는 Docker API 가 준 16진수만 받는다 — 셸에 그대로 들어가므로.
         /// </summary>
-        public static string ContainerActions(IEnumerable<string> ids, string action)
+        public static string ContainerSteps(IEnumerable<ContainerStep> steps)
         {
-            if (!Actions.Contains(action)) throw new ArgumentException("지원하지 않는 조작: " + action);
-            var list = ids.ToList();
-            if (list.Count == 0 || list.Any(id => string.IsNullOrEmpty(id) || !id.All(Uri.IsHexDigit)))
-                throw new ArgumentException("컨테이너 id 가 올바르지 않습니다");
-            return "for id in " + string.Join(" ", list) + "; do\n" +
-                   "  echo \"$id $(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -X POST --unix-socket /var/run/docker.sock " +
-                   "\"http://localhost/" + ApiVersion + "/containers/$id/" + action + "\")\"\n" +
-                   "done";
+            var list = steps.ToList();
+            if (list.Count == 0) throw new ArgumentException("조작할 컨테이너가 없습니다");
+            foreach (var s in list)
+            {
+                if (!Actions.Contains(s.Action)) throw new ArgumentException("지원하지 않는 조작: " + s.Action);
+                if (string.IsNullOrEmpty(s.Id) || !s.Id.All(Uri.IsHexDigit)) throw new ArgumentException("컨테이너 id 가 올바르지 않습니다");
+            }
+            return string.Join("\n", new[]
+            {
+                "S=/var/run/docker.sock; B=http://localhost/" + ApiVersion + "/containers",
+                "for x in " + string.Join(" ", list) + "; do",
+                "  id=${x%%:*}; a=${x#*:}",
+                "  if [ \"$a\" = " + ComposeOrder.WaitHealthy + " ]; then",
+                "    r=timeout; i=0",
+                "    while [ $i -lt " + HealthWaitSeconds + " ]; do",
+                "      curl -s --max-time 5 --unix-socket $S \"$B/$id/json\" | grep -q '\"Status\":\"healthy\"' && { r=healthy; break; }",
+                "      sleep 1; i=$((i+1))",
+                "    done",
+                "  else",
+                "    r=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -X POST --unix-socket $S \"$B/$id/$a\")",
+                "  fi",
+                "  echo \"$id $a $r\"",
+                "done",
+            });
         }
 
-        /// <summary>ContainerActions 출력 → id 별 HTTP 코드. 응답이 없는 id 는 빠진다.</summary>
-        public static Dictionary<string, string> ParseActionResults(string output)
+        /// <summary>ContainerSteps 출력 → 단계별 (id, 조작, 결과). 실행되지 못한 단계는 빠진다.</summary>
+        public static List<(string Id, string Action, string Result)> ParseStepResults(string output)
         {
-            var result = new Dictionary<string, string>();
+            var result = new List<(string, string, string)>();
             foreach (var line in (output ?? "").Split('\n'))
             {
-                var parts = line.Trim().Split(new[] { ' ' }, 2);
-                if (parts.Length == 2 && parts[0].Length > 0) result[parts[0]] = parts[1].Trim();
+                var parts = line.Trim().Split(' ');
+                if (parts.Length == 3 && parts[0].Length > 0) result.Add((parts[0], parts[1], parts[2]));
             }
             return result;
         }
+
+        /// <summary>단계 결과가 성공인지(204 완료, 304 이미 그 상태, healthy).</summary>
+        public static bool StepSucceeded(string result) => result == "204" || result == "304" || result == "healthy";
 
         /// <summary>로그는 API 응답이 멀티플렉스 바이너리라 docker CLI 로 받는다.</summary>
         public static string Logs(string id, int tail) => $"docker logs --tail {tail} --timestamps {id} 2>&1";
@@ -137,9 +162,14 @@ namespace DockerMonitor.Monitoring
                     State = Str(c, "State"),
                     Status = Str(c, "Status"),
                     Ports = FormatPorts(c),
-                    Project = c.TryGetProperty("Labels", out var labels) && labels.ValueKind == JsonValueKind.Object
-                        ? Str(labels, ComposeProjectLabel) : "",
                 });
+                if (c.TryGetProperty("Labels", out var labels) && labels.ValueKind == JsonValueKind.Object)
+                {
+                    var info = list[list.Count - 1];
+                    info.Project = Str(labels, ComposeProjectLabel);
+                    info.Service = Str(labels, ComposeServiceLabel);
+                    info.DependsOn = ComposeOrder.ParseDependsOn(Str(labels, ComposeDependsOnLabel));
+                }
             }
             return list;
         }
