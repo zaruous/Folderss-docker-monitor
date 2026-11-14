@@ -77,7 +77,9 @@ namespace DockerMonitor.UiTests
                         Assert.True(Ui.ById<FrameworkElement>(window, id) != null, id + " 없음");
                     Assert.Empty(Ui.ById<ComboBox>(window, "HostCombo").Items);
                     var grid = Ui.ById<DataGrid>(window, "ContainerGrid");
-                    Assert.Equal(10, grid.Columns.Count);
+                    Assert.Equal(11, grid.Columns.Count);
+                    Assert.Equal("프로젝트", grid.Columns[1].Header);
+                    Assert.Equal(DataGridSelectionMode.Extended, grid.SelectionMode); // 여러 개 골라 한 번에 조작
                     var chart = Ui.ById<FrameworkElement>(window, "HostCpuChart");
                     var gridTop = grid.TranslatePoint(new Point(0, 0), window).Y;
                     var chartTop = chart.TranslatePoint(new Point(0, 0), window).Y;

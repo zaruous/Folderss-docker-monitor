@@ -37,9 +37,36 @@ namespace DockerMonitor.Monitoring
             "if [ -n \"$v\" ]; then echo \"@@OK@@ $(hostname) · Docker $v\"; else echo 'docker.sock 에 접근할 수 없습니다(docker 그룹 확인)'; fi",
         });
 
-        public static string ContainerAction(string id, string action) =>
-            $"curl -s -o /dev/null -w '%{{http_code}}' --max-time 60 -X POST --unix-socket /var/run/docker.sock " +
-            $"'http://localhost/{ApiVersion}/containers/{id}/{action}'";
+        public const string ComposeProjectLabel = "com.docker.compose.project";
+        static readonly HashSet<string> Actions = new HashSet<string> { "start", "stop", "restart" };
+
+        /// <summary>
+        /// 컨테이너 여러 개에 같은 조작을 차례로 한다(exec 채널 하나). 출력은 한 줄에 "id HTTP코드".
+        /// id 는 Docker API 가 준 16진수만 받는다 — 셸에 그대로 들어가므로.
+        /// </summary>
+        public static string ContainerActions(IEnumerable<string> ids, string action)
+        {
+            if (!Actions.Contains(action)) throw new ArgumentException("지원하지 않는 조작: " + action);
+            var list = ids.ToList();
+            if (list.Count == 0 || list.Any(id => string.IsNullOrEmpty(id) || !id.All(Uri.IsHexDigit)))
+                throw new ArgumentException("컨테이너 id 가 올바르지 않습니다");
+            return "for id in " + string.Join(" ", list) + "; do\n" +
+                   "  echo \"$id $(curl -s -o /dev/null -w '%{http_code}' --max-time 60 -X POST --unix-socket /var/run/docker.sock " +
+                   "\"http://localhost/" + ApiVersion + "/containers/$id/" + action + "\")\"\n" +
+                   "done";
+        }
+
+        /// <summary>ContainerActions 출력 → id 별 HTTP 코드. 응답이 없는 id 는 빠진다.</summary>
+        public static Dictionary<string, string> ParseActionResults(string output)
+        {
+            var result = new Dictionary<string, string>();
+            foreach (var line in (output ?? "").Split('\n'))
+            {
+                var parts = line.Trim().Split(new[] { ' ' }, 2);
+                if (parts.Length == 2 && parts[0].Length > 0) result[parts[0]] = parts[1].Trim();
+            }
+            return result;
+        }
 
         /// <summary>로그는 API 응답이 멀티플렉스 바이너리라 docker CLI 로 받는다.</summary>
         public static string Logs(string id, int tail) => $"docker logs --tail {tail} --timestamps {id} 2>&1";
@@ -110,6 +137,8 @@ namespace DockerMonitor.Monitoring
                     State = Str(c, "State"),
                     Status = Str(c, "Status"),
                     Ports = FormatPorts(c),
+                    Project = c.TryGetProperty("Labels", out var labels) && labels.ValueKind == JsonValueKind.Object
+                        ? Str(labels, ComposeProjectLabel) : "",
                 });
             }
             return list;

@@ -188,7 +188,7 @@ namespace DockerMonitor.Ui
             _grid.AutoGenerateColumns = false;
             _grid.IsReadOnly = true;
             _grid.CanUserAddRows = false;
-            _grid.SelectionMode = DataGridSelectionMode.Single;
+            _grid.SelectionMode = DataGridSelectionMode.Extended; // Ctrl·Shift 로 여러 개 골라 한 번에 조작
             _grid.SelectionUnit = DataGridSelectionUnit.FullRow;
             _grid.HeadersVisibility = DataGridHeadersVisibility.Column;
             _grid.GridLinesVisibility = DataGridGridLinesVisibility.Horizontal;
@@ -229,6 +229,7 @@ namespace DockerMonitor.Ui
             _grid.RowStyle = row;
 
             Column("이름", nameof(ContainerRow.Name));
+            Column("프로젝트", nameof(ContainerRow.Project));
             Column("상태", nameof(ContainerRow.State), StateStyle());
             Column("상세", nameof(ContainerRow.Status));
             Column("CPU", nameof(ContainerRow.Cpu), HotStyle(nameof(ContainerRow.CpuHot)));
@@ -250,17 +251,24 @@ namespace DockerMonitor.Ui
                     await ShowLogsAsync();
             };
 
+            // 메뉴는 열 때마다 고른 줄 수·compose 프로젝트에 맞춰 다시 만든다
             var menu = new ContextMenu();
-            menu.Items.Add(MenuItem("로그 보기 (최근 200줄)", async () => await ShowLogsAsync()));
-            menu.Items.Add(new Separator());
-            menu.Items.Add(MenuItem("시작 (start)", async () => await ContainerActionAsync("start", "시작")));
-            menu.Items.Add(MenuItem("중지 (stop)", async () => await ContainerActionAsync("stop", "중지")));
-            menu.Items.Add(MenuItem("재시작 (restart)", async () => await ContainerActionAsync("restart", "재시작")));
             _grid.ContextMenu = menu;
+            _grid.ContextMenuOpening += (s, e) =>
+            {
+                menu.Items.Clear();
+                var rows = SelectedRows();
+                if (rows.Count == 0 || _ssh == null) { e.Handled = true; return; }
+                BuildContainerMenu(menu, rows);
+            };
             _grid.PreviewMouseRightButtonDown += (s, e) =>
             {
-                if (ItemsControl.ContainerFromElement(_grid, e.OriginalSource as DependencyObject) is DataGridRow r)
+                // 이미 고른 줄을 우클릭하면 선택을 그대로 두고, 아니면 그 줄만 고른다
+                if (ItemsControl.ContainerFromElement(_grid, e.OriginalSource as DependencyObject) is DataGridRow r && !r.IsSelected)
+                {
+                    _grid.SelectedItems.Clear();
                     r.IsSelected = true;
+                }
             };
         }
 
@@ -307,6 +315,33 @@ namespace DockerMonitor.Ui
             var col = new DataGridTextColumn { Header = header, Binding = new Binding(path) };
             if (element != null) col.ElementStyle = element;
             _grid.Columns.Add(col);
+        }
+
+        private System.Collections.Generic.List<ContainerRow> SelectedRows() =>
+            _grid.SelectedItems.OfType<ContainerRow>().ToList();
+
+        private static readonly (string Action, string Label)[] ContainerActions =
+            { ("start", "시작"), ("stop", "중지"), ("restart", "재시작") };
+
+        private void BuildContainerMenu(ContextMenu menu, System.Collections.Generic.List<ContainerRow> rows)
+        {
+            if (rows.Count == 1)
+            {
+                menu.Items.Add(MenuItem("로그 보기 (최근 200줄)", async () => await ShowLogsAsync()));
+                menu.Items.Add(new Separator());
+            }
+            var suffix = rows.Count == 1 ? "" : $" — 고른 {rows.Count}개";
+            foreach (var (action, label) in ContainerActions)
+                menu.Items.Add(MenuItem($"{label} ({action}){suffix}", async () => await ContainerActionAsync(rows, action, label)));
+
+            // 고른 줄이 모두 같은 compose 프로젝트면 그 프로젝트 전체 조작을 보탠다
+            var project = rows[0].Project;
+            if (string.IsNullOrEmpty(project) || rows.Any(r => r.Project != project)) return;
+            var members = _rows.Where(r => r.Project == project).ToList();
+            if (members.Count <= rows.Count) return; // 이미 전부 고름
+            menu.Items.Add(new Separator());
+            foreach (var (action, label) in ContainerActions)
+                menu.Items.Add(MenuItem($"'{project}' 프로젝트 전체 {label} ({members.Count}개)", async () => await ContainerActionAsync(members, action, label)));
         }
 
         private static MenuItem MenuItem(string header, Action onClick)
@@ -560,21 +595,38 @@ namespace DockerMonitor.Ui
             _memChart.SetSeries(mem);
         }
 
-        private async Task ContainerActionAsync(string action, string label)
+        private async Task ContainerActionAsync(System.Collections.Generic.List<ContainerRow> rows, string action, string label)
         {
             try
             {
-                if (!(_grid.SelectedItem is ContainerRow row) || _ssh == null) return;
-                if (action != "start" &&
-                    MessageBox.Show(Window.GetWindow(this), $"{row.Name} 컨테이너를 {label}할까요?", "Docker 모니터",
-                        MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
-                    return;
-                _status.Text = $"{row.Name} {label} 중...";
-                var r = await _ssh.RunAsync(RemoteScript.ContainerAction(row.Id, action), TimeSpan.FromSeconds(90));
-                var code = r.Output.Trim();
-                _status.Text = code == "204" ? $"{row.Name} {label} 완료"
-                             : code == "304" ? $"{row.Name} 이미 그 상태입니다"
-                             : $"{row.Name} {label} 실패 (HTTP {code}) {r.Error}".Trim();
+                var ssh = _ssh;
+                if (rows.Count == 0 || ssh == null) return;
+                var what = rows.Count == 1 ? rows[0].Name : $"{rows.Count}개";
+                if (action != "start")
+                {
+                    var names = string.Join("\n", rows.Take(15).Select(r => "  · " + r.Name)) + (rows.Count > 15 ? $"\n  … 외 {rows.Count - 15}개" : "");
+                    var text = rows.Count == 1 ? $"{rows[0].Name} 컨테이너를 {label}할까요?" : $"컨테이너 {rows.Count}개를 {label}할까요?\n\n{names}";
+                    if (MessageBox.Show(Window.GetWindow(this), text, "Docker 모니터", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                        return;
+                }
+                _status.Text = $"{what} {label} 중...";
+                // 한 채널에서 차례로 — 컨테이너당 최대 60초
+                var r = await ssh.RunAsync(RemoteScript.ContainerActions(rows.Select(x => x.Id), action), TimeSpan.FromSeconds(30 + 60 * rows.Count));
+                var codes = RemoteScript.ParseActionResults(r.Output);
+                var failed = rows.Where(x => !codes.TryGetValue(x.Id, out var c) || (c != "204" && c != "304"))
+                                 .Select(x => $"{x.Name}({(codes.TryGetValue(x.Id, out var c) ? "HTTP " + c : "응답 없음")})").ToList();
+                if (rows.Count == 1)
+                {
+                    var code = codes.TryGetValue(rows[0].Id, out var c1) ? c1 : "";
+                    _status.Text = code == "204" ? $"{what} {label} 완료"
+                                 : code == "304" ? $"{what} 이미 그 상태입니다"
+                                 : $"{what} {label} 실패 ({(code == "" ? "응답 없음" : "HTTP " + code)}) {r.Error}".Trim();
+                }
+                else
+                {
+                    _status.Text = failed.Count == 0 ? $"{what} {label} 완료"
+                                 : $"{label}: {rows.Count - failed.Count}/{rows.Count}개 완료, 실패 " + string.Join(", ", failed);
+                }
                 await RefreshAsync();
             }
             catch (Exception ex)

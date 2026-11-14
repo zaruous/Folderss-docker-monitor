@@ -12,6 +12,8 @@ namespace DockerMonitor.Monitoring
         public string State { get; set; }
         public string Status { get; set; }
         public string Ports { get; set; }
+        /// <summary>docker compose 프로젝트 이름(라벨 com.docker.compose.project). compose 로 띄운 것이 아니면 빈 문자열.</summary>
+        public string Project { get; set; } = "";
 
         public bool HasStats { get; set; }
         /// <summary>호스트 전체 대비 CPU % (100 = 모든 코어). 첫 표본은 비교 대상이 없어 null.</summary>

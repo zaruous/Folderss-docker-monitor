@@ -15,6 +15,7 @@ namespace DockerMonitor.Ui
         public string State { get; private set; }
         public string Status { get; private set; }
         public string Ports { get; private set; }
+        public string Project { get; private set; }
         public string Cpu { get; private set; }
         public double CpuValue { get; private set; }
         public string Memory { get; private set; }
@@ -34,6 +35,7 @@ namespace DockerMonitor.Ui
             State = c.State;
             Status = c.Status;
             Ports = c.Ports;
+            Project = c.Project ?? "";
             Unhealthy = c.Status?.Contains("unhealthy") == true;
             if (c.HasStats)
             {
