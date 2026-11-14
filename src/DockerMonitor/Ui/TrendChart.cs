@@ -30,6 +30,8 @@ namespace DockerMonitor.Ui
         public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(10);
         /// <summary>Y 축 최솟값 상한(값이 작아도 이 높이까지는 보여 준다).</summary>
         public double MinTop { get; set; } = 1;
+        /// <summary>세로축 상한. 백분율 그래프는 100 — 90% 를 넘었다고 눈금이 200 까지 늘지 않게.</summary>
+        public double MaxTop { get; set; } = 100;
 
         public IReadOnlyList<ChartSeries> Series => _series;
 
@@ -74,7 +76,7 @@ namespace DockerMonitor.Ui
             var end = DateTime.Now;
             var start = end - Window;
             double max = _series.SelectMany(s => s.Points).Where(p => p.Time >= start).Select(p => p.Value).DefaultIfEmpty(0).Max();
-            double top = NiceCeiling(Math.Max(max * 1.1, MinTop));
+            double top = Math.Min(NiceCeiling(Math.Max(max * 1.1, MinTop)), Math.Max(MaxTop, max));
 
             // 격자·Y 눈금
             var gridPen = new Pen(border, 0.5) { DashStyle = DashStyles.Dot };

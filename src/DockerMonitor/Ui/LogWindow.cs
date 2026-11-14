@@ -8,7 +8,7 @@ namespace DockerMonitor.Ui
     /// <summary>컨테이너 로그를 보여 주는 비모달 창. 색은 테마를 따른다.</summary>
     internal static class LogWindow
     {
-        public static void Show(Window owner, string name, string text)
+        public static void Show(Window owner, string name, string text, string title = null)
         {
             var box = new TextBox
             {
@@ -28,7 +28,7 @@ namespace DockerMonitor.Ui
 
             var window = new Window
             {
-                Title = $"로그 - {name}",
+                Title = title ?? $"로그 - {name}",
                 Width = 1000,
                 Height = 600,
                 Content = box,

@@ -46,6 +46,17 @@ namespace DockerMonitor.Ui
         private readonly TextBlock _status = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
         private readonly TextBlock _summary = new TextBlock { Margin = new Thickness(12, 0, 0, 0) };
         private readonly ObservableCollection<ContainerRow> _rows = new ObservableCollection<ContainerRow>();
+        private readonly ProjectGroups _groups = new ProjectGroups();
+        private readonly CheckBox _groupBox = new CheckBox { Content = "프로젝트별 묶기", VerticalAlignment = VerticalAlignment.Center };
+        private Snapshot _lastSnap;
+        private readonly Border _alertBar = new Border { Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 8, 4), Padding = new Thickness(8, 3, 4, 3), CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1) };
+        private readonly TextBlock _alertText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        private readonly Button _alertList = new Button { Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(6, 0, 0, 0) };
+        private readonly System.Collections.Generic.List<Alert> _alerts = new System.Collections.Generic.List<Alert>();
+        /// <summary>사용자가 방금 조작한 컨테이너 id → 조작 시각. 잠시 동안 알림에서 뺀다.</summary>
+        private readonly System.Collections.Generic.Dictionary<string, DateTime> _actedOn = new System.Collections.Generic.Dictionary<string, DateTime>();
+        const int MaxAlerts = 200;
+        static readonly TimeSpan ActedOnQuiet = TimeSpan.FromMinutes(3);
         private readonly DispatcherTimer _timer = new DispatcherTimer();
 
         private SshConnection _ssh;
@@ -63,6 +74,7 @@ namespace DockerMonitor.Ui
             SetResourceReference(TextElement.ForegroundProperty, "PrimaryText");
 
             Children.Add(BuildToolbar());
+            Children.Add(BuildAlertBar());
             Children.Add(BuildStatusBar());
             Children.Add(BuildBody());
 
@@ -111,6 +123,17 @@ namespace DockerMonitor.Ui
             Id(refresh, "RefreshButton");
             bar.Children.Add(refresh);
 
+            _groupBox.Margin = new Thickness(12, 0, 0, 0);
+            _groupBox.ToolTip = "compose 프로젝트별로 묶어 보여 줍니다. 머리줄을 누르면 접고 펍니다.";
+            _groupBox.IsChecked = Setting("groupByProject") != "0";
+            _groupBox.Click += (s, e) =>
+            {
+                SaveSetting("groupByProject", _groupBox.IsChecked == true ? "1" : "0");
+                ApplyGrouping();
+            };
+            Id(_groupBox, "GroupByProjectBox");
+            bar.Children.Add(_groupBox);
+
             Label(bar, "그래프 구간", 16);
             foreach (var m in new[] { 5, 10, 30, 60 }) _window.Items.Add(m + "분");
             _window.SelectedIndex = 1;
@@ -123,6 +146,69 @@ namespace DockerMonitor.Ui
             Id(_window, "WindowBox");
             bar.Children.Add(_window);
             return bar;
+        }
+
+        /// <summary>도구 막대 아래 알림 줄: 가장 최근 알림 + [기록 (n)] [지우기]. 알림이 없으면 숨긴다.</summary>
+        private UIElement BuildAlertBar()
+        {
+            SetDock(_alertBar, Dock.Top);
+            Id(_alertBar, "AlertBar");
+            Id(_alertText, "AlertText");
+            Id(_alertList, "AlertListButton");
+            _alertText.SetResourceReference(TextBlock.ForegroundProperty, "PrimaryText");
+            _alertBar.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+
+            var panel = new DockPanel();
+            var clear = new Button { Content = "지우기", Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(6, 0, 0, 0) };
+            clear.Click += (s, e) => { _alerts.Clear(); ShowAlerts(); };
+            Id(clear, "AlertClearButton");
+            _alertList.Click += (s, e) =>
+            {
+                try
+                {
+                    var text = string.Join("\n", Enumerable.Reverse(_alerts).Select(a => a.ToString()));
+                    LogWindow.Show(Window.GetWindow(this), "알림", text, "Docker 모니터 - 알림 기록");
+                }
+                catch (Exception ex) { _status.Text = "알림 기록 열기 실패: " + ex.Message; }
+            };
+            SetDock(clear, Dock.Right);
+            SetDock(_alertList, Dock.Right);
+            panel.Children.Add(clear);
+            panel.Children.Add(_alertList);
+            panel.Children.Add(_alertText);
+            _alertBar.Child = panel;
+            return _alertBar;
+        }
+
+        private void AddAlerts(System.Collections.Generic.List<Alert> alerts)
+        {
+            if (alerts.Count == 0) return;
+            _alerts.AddRange(alerts);
+            if (_alerts.Count > MaxAlerts) _alerts.RemoveRange(0, _alerts.Count - MaxAlerts);
+            ShowAlerts();
+            if (alerts.Any(a => a.Level != AlertLevel.Info)) WindowFlash.IfInactive(Window.GetWindow(this));
+        }
+
+        private void ShowAlerts()
+        {
+            if (_alerts.Count == 0) { _alertBar.Visibility = Visibility.Collapsed; return; }
+            var last = _alerts[_alerts.Count - 1];
+            _alertBar.Visibility = Visibility.Visible;
+            _alertText.Text = last.ToString();
+            _alertList.Content = $"기록 ({_alerts.Count})";
+            // 아직 남아 있는 알림 중 가장 심각한 것으로 색을 정한다
+            var worst = _alerts.Max(a => a.Level);
+            var color = worst == AlertLevel.Critical ? Color.FromArgb(70, 214, 39, 40)
+                      : worst == AlertLevel.Warning ? Color.FromArgb(70, 255, 140, 0)
+                      : Color.FromArgb(50, 31, 119, 180);
+            _alertBar.Background = new SolidColorBrush(color);
+        }
+
+        private System.Collections.Generic.HashSet<string> RecentlyActedOn()
+        {
+            var now = DateTime.Now;
+            foreach (var id in _actedOn.Where(kv => now - kv.Value > ActedOnQuiet).Select(kv => kv.Key).ToList()) _actedOn.Remove(id);
+            return new System.Collections.Generic.HashSet<string>(_actedOn.Keys);
         }
 
         private UIElement BuildStatusBar()
@@ -189,6 +275,9 @@ namespace DockerMonitor.Ui
             _grid.IsReadOnly = true;
             _grid.CanUserAddRows = false;
             _grid.SelectionMode = DataGridSelectionMode.Extended; // Ctrl·Shift 로 여러 개 골라 한 번에 조작
+            _grid.GroupStyle.Add(_groups.CreateStyle());
+            VirtualizingPanel.SetIsVirtualizingWhenGrouping(_grid, true);
+            ApplyGrouping();
             _grid.SelectionUnit = DataGridSelectionUnit.FullRow;
             _grid.HeadersVisibility = DataGridHeadersVisibility.Column;
             _grid.GridLinesVisibility = DataGridGridLinesVisibility.Horizontal;
@@ -256,9 +345,13 @@ namespace DockerMonitor.Ui
             _grid.ContextMenu = menu;
             _grid.ContextMenuOpening += (s, e) =>
             {
+                if (SelectedRows().Count == 0) e.Handled = true; // 빈 곳 우클릭
+            };
+            menu.Opened += (s, e) =>
+            {
                 menu.Items.Clear();
                 var rows = SelectedRows();
-                if (rows.Count == 0 || _ssh == null) { e.Handled = true; return; }
+                if (rows.Count == 0) { menu.IsOpen = false; return; }
                 BuildContainerMenu(menu, rows);
             };
             _grid.PreviewMouseRightButtonDown += (s, e) =>
@@ -467,6 +560,11 @@ namespace DockerMonitor.Ui
             _ssh = null;
             _collector = new Collector();
             _rows.Clear();
+            _groups.Clear();
+            _lastSnap = null;
+            _alerts.Clear();
+            _actedOn.Clear();
+            ShowAlerts();
             _disks.Children.Clear();
             _summary.Text = "";
             _selected = null;
@@ -490,7 +588,7 @@ namespace DockerMonitor.Ui
                 if (!ssh.IsConnected) _status.Text = $"{ssh.Alias} 연결 중...";
                 var snap = await _collector.CollectAsync(ssh);
                 if (ssh != _ssh) return; // 그사이 다른 호스트로 바뀜
-                Apply(snap);
+                ShowSnapshot(snap);
                 _status.Text = $"{ssh.Alias} ({ssh.Target}) · 마지막 갱신 {snap.Time:HH:mm:ss} · 조회 {snap.ElapsedMs}ms · 연결 {ssh.ConnectCount}회";
             }
             catch (Exception ex)
@@ -503,6 +601,14 @@ namespace DockerMonitor.Ui
             }
         }
 
+        /// <summary>표본 하나를 화면에 반영하고 직전 표본과 비교해 알림을 띄운다(화면 시험에서 예시 데이터를 넣을 때도 쓴다).</summary>
+        internal void ShowSnapshot(Snapshot snap)
+        {
+            var prev = _lastSnap;
+            Apply(snap);
+            AddAlerts(AlertDetector.Detect(prev, snap, RecentlyActedOn()));
+        }
+
         private static string Describe(Exception ex)
         {
             var msg = ex.Message;
@@ -511,16 +617,40 @@ namespace DockerMonitor.Ui
             return msg;
         }
 
+        private bool Grouped => _groupBox.IsChecked == true;
+
+        /// <summary>묶기를 켜고 끈다. 줄 순서도 바뀌므로 마지막 표본으로 다시 채운다.</summary>
+        private void ApplyGrouping()
+        {
+            var view = CollectionViewSource.GetDefaultView(_rows);
+            view.GroupDescriptions.Clear();
+            // 줄을 먼저 묶을 순서(프로젝트 → compose 아님)로 늘어놓은 뒤 묶는다 — 묶음 순서는 묶는 순간의 줄 순서로 정해진다
+            if (_lastSnap != null) Apply(_lastSnap);
+            if (Grouped) view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ContainerRow.Project)));
+        }
+
         private void Apply(Snapshot snap)
         {
-            // 표: 같은 이름의 줄은 객체를 유지한 채 값만 갱신
-            var ordered = snap.Containers.OrderBy(c => c.State != "running").ThenBy(c => c.Name).ToList();
+            _lastSnap = snap;
+            // 표: 같은 이름의 줄은 객체를 유지한 채 값만 갱신. 묶을 때는 프로젝트(compose 아닌 것은 맨 뒤) → 실행 중 → 이름 순
+            var ordered = (Grouped
+                    ? snap.Containers.OrderBy(c => string.IsNullOrEmpty(c.Project)).ThenBy(c => c.Project, StringComparer.OrdinalIgnoreCase)
+                    : snap.Containers.OrderBy(c => 0))
+                .ThenBy(c => c.State != "running").ThenBy(c => c.Name).ToList();
+            _groups.Update(snap.Containers);
             for (int i = 0; i < ordered.Count; i++)
             {
                 var existing = _rows.FirstOrDefault(r => r.Name == ordered[i].Name);
+                if (existing != null && existing.Project != (ordered[i].Project ?? ""))
+                {
+                    _rows.Remove(existing); // 프로젝트가 바뀌면(다시 만든 컨테이너) 묶음을 새로 정하게 한다
+                    existing = null;
+                }
                 if (existing == null)
                 {
+                    // 값을 채운 뒤 넣는다 — 묶음(프로젝트)은 넣는 순간의 값으로 정해진다
                     existing = new ContainerRow();
+                    existing.Update(ordered[i]);
                     _rows.Insert(Math.Min(i, _rows.Count), existing);
                 }
                 else
@@ -607,12 +737,11 @@ namespace DockerMonitor.Ui
                 var nameOf = rows.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Name);
                 if (action != "start")
                 {
-                    var text = rows.Count == 1 ? $"{rows[0].Name} 컨테이너를 {label}할까요?"
-                             : $"컨테이너 {rows.Count}개를 {label}할까요?\n\n{StepList(steps, nameOf)}";
-                    if (MessageBox.Show(Window.GetWindow(this), text, "Docker 모니터", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                    if (MessageBox.Show(Window.GetWindow(this), ConfirmText(rows, steps, label), "Docker 모니터", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
                         return;
                 }
                 _status.Text = $"{what} {label} 중...";
+                foreach (var x in rows) _actedOn[x.Id] = DateTime.Now; // 스스로 멈춘 것을 알림으로 띄우지 않는다
                 // 한 채널에서 차례로 — 조작당 최대 60초, 건강 대기는 최대 HealthWaitSeconds
                 int waits = steps.Count(s => s.Action == ComposeOrder.WaitHealthy);
                 var timeout = TimeSpan.FromSeconds(30 + 60 * (steps.Count - waits) + RemoteScript.HealthWaitSeconds * waits);
@@ -640,6 +769,21 @@ namespace DockerMonitor.Ui
             {
                 _status.Text = $"{label} 실패: " + Describe(ex);
             }
+        }
+
+        /// <summary>중지·재시작 확인 문구. 여러 개면 실행 순서를 붙인다.</summary>
+        internal static string ConfirmText(System.Collections.Generic.List<ContainerRow> rows, System.Collections.Generic.List<ContainerStep> steps, string label)
+        {
+            if (rows.Count == 1) return $"{rows[0].Name} 컨테이너를 {label}할까요?";
+            var nameOf = rows.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Name);
+            return $"컨테이너 {rows.Count}개를 {label}할까요?\n\n{StepList(steps, nameOf)}";
+        }
+
+        /// <summary>화면 시험·문서용: 고른 줄에 그 조작을 하면 보일 확인 문구.</summary>
+        internal string PreviewConfirm(string action, string label)
+        {
+            var rows = SelectedRows();
+            return ConfirmText(rows, ComposeOrder.Plan(rows.Select(x => x.ToTarget()).ToList(), action), label);
         }
 
         private static string StepLabel(string action) =>
