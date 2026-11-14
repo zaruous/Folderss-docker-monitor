@@ -13,6 +13,8 @@ param(
     [string]$Work = ''
 )
 $ErrorActionPreference = 'Stop'
+# dotnet은 UTF-8로 출력한다 — 콘솔 코드 페이지(CP949)로 읽으면 한글이 깨지므로 맞춰 둔다
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $repo = Split-Path $PSScriptRoot -Parent
 $projects = @(Get-ChildItem (Join-Path $repo 'tests\*\*.UiTests.csproj'))
 if ($projects.Count -ne 1) { throw "tests\*\*.UiTests.csproj가 하나여야 합니다(찾은 개수: $($projects.Count))" }
