@@ -10,7 +10,7 @@ using Xunit;
 // 시험들이 UI 스레드·Application 리소스(테마)·플러그인 하나를 같이 쓰므로 한 번에 하나씩 돌린다
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 
-namespace MyPlugin.UiTests.Headless
+namespace DockerMonitor.UiTests.Headless
 {
     /// <summary>
     /// 헤드리스 시험의 실행 조건. 사용자 화면에 창이 뜨면 안 되므로 <b>숨은 데스크톱</b>(이름이 Default가 아닌 데스크톱)에서 돈다 —

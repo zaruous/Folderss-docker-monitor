@@ -15,7 +15,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <!-- 시험할 플러그인: src\<PluginName>\<PluginName>.csproj. 플러그인 이름을 바꾸면 여기만 고친다 -->
-    <PluginName>MyPlugin</PluginName>
+    <PluginName>DockerMonitor</PluginName>
   </PropertyGroup>
 
   <ItemGroup>

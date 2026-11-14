@@ -10,7 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Folderss.Plugins;
 
-namespace MyPlugin.UiTests.Headless
+namespace DockerMonitor.UiTests.Headless
 {
     /// <summary>
     /// 시험할 플러그인(프로세스에 하나 — Folderss처럼 한 번 로드). zip을 풀어 Folderss와 같은 <see cref="PluginLoadContext"/>로 부르고
