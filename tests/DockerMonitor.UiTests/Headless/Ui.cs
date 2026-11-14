@@ -13,7 +13,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace MyPlugin.UiTests.Headless
+namespace DockerMonitor.UiTests.Headless
 {
     /// <summary>
     /// 화면 찾기·조작(UI 스레드에서만 부른다). 마우스를 쓰지 않고 키 입력도 보내지 않는다(SendInput·SendKeys 없음) — 자동화 피어(Invoke·Toggle·Selection·ExpandCollapse)와

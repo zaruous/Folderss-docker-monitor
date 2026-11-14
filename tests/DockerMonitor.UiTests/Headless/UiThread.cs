@@ -8,7 +8,7 @@ using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace MyPlugin.UiTests.Headless
+namespace DockerMonitor.UiTests.Headless
 {
     /// <summary>
     /// 시험 프로세스의 WPF UI 스레드 하나(STA + Application). Folderss처럼 Application 리소스에 테마 색 사전과 컨트롤 스타일을 넣고,

@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace MyPlugin.UiTests.Headless
+namespace DockerMonitor.UiTests.Headless
 {
     /// <summary>
     /// Windows 기본 파일 대화상자(WPF가 아닌 #32770 창)는 WPF 트리에 없으므로 Win32로 채운다.
