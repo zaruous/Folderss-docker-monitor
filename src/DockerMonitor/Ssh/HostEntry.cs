@@ -68,7 +68,7 @@ namespace DockerMonitor.Ssh
     {
         public const string HostsKey = "hosts";
         public const string SelectedKey = "selectedHost";
-        const string LegacyKey = "host"; // 0.1.0 의 단일 호스트 입력칸
+        const string LegacyKey = "host"; // 예전 단일 호스트 입력칸
 
         // 한글 이름을 \uXXXX 로 바꾸지 않고 그대로 저장한다(설정 파일을 사람이 읽을 수 있게)
         static readonly JsonSerializerOptions Json = new JsonSerializerOptions
