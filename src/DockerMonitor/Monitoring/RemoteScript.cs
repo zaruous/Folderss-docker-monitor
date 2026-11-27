@@ -13,7 +13,10 @@ namespace DockerMonitor.Monitoring
     public static class RemoteScript
     {
         public const string ApiVersion = "v1.44"; // Docker 25+ (one-shot stats 지원)
-        const string PsMark = "@@PS@@", StatsMark = "@@STATS@@", HostMark = "@@HOST@@", DiskMark = "@@DISK@@", ErrMark = "@@ERR@@";
+        const string PsMark = "@@PS@@", StatsMark = "@@STATS@@", HostMark = "@@HOST@@", DiskMark = "@@DISK@@", GpuMark = "@@GPU@@", ErrMark = "@@ERR@@", WarnMark = "@@WARN@@";
+
+        /// <summary>nvidia-smi 질의: GPU 마다 "index, name, 사용률%, 사용 MiB, 전체 MiB".</summary>
+        const string NvidiaQuery = "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits";
 
         public static string Collect { get; } = string.Join("\n", new[]
         {
@@ -27,6 +30,11 @@ namespace DockerMonitor.Monitoring
             "done",
             "echo '" + HostMark + "'; head -1 /proc/stat; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; cat /proc/loadavg; nproc",
             "echo '" + DiskMark + "'; LC_ALL=C df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs",
+            // NVIDIA GPU(없으면 구획 자체를 내지 않는다). 드라이버가 망가지면 nvidia-smi 가 멈출 수 있어 5초로 자른다(timeout 이 있으면)
+            "if command -v nvidia-smi >/dev/null 2>&1; then t=; command -v timeout >/dev/null 2>&1 && t='timeout 5'",
+            "  if g=$($t " + NvidiaQuery + " 2>&1); then echo '" + GpuMark + "'; printf '%s\\n' \"$g\"",
+            "  else echo \"" + WarnMark + " GPU 정보를 읽지 못했습니다: $(printf '%s\\n' \"${g:-응답 없음}\" | head -1)\"; fi",
+            "fi",
         });
 
         /// <summary>연결 시험: 성공하면 "@@OK@@ 호스트이름 · Docker 버전".</summary>
@@ -142,7 +150,10 @@ namespace DockerMonitor.Monitoring
             public List<string> StatsJson = new List<string>();
             public List<string> HostLines = new List<string>();
             public List<string> DiskLines = new List<string>();
+            public List<string> GpuLines = new List<string>();
             public List<string> Errors = new List<string>();
+            /// <summary>갱신은 됐지만 일부를 읽지 못한 이유(예: GPU). 상태줄에 ⚠ 로 보인다.</summary>
+            public List<string> Warnings = new List<string>();
         }
 
         public static Sections Split(string output)
@@ -160,6 +171,7 @@ namespace DockerMonitor.Monitoring
                     case StatsMark: if (text.Length > 0) s.StatsJson.Add(text); break;
                     case HostMark: s.HostLines.AddRange(buf.Select(l => l.Trim()).Where(l => l.Length > 0)); break;
                     case DiskMark: s.DiskLines.AddRange(buf.Select(l => l.Trim()).Where(l => l.Length > 0)); break;
+                    case GpuMark: s.GpuLines.AddRange(buf.Select(l => l.Trim()).Where(l => l.Length > 0)); break;
                 }
                 buf.Clear();
             }
@@ -167,7 +179,8 @@ namespace DockerMonitor.Monitoring
             foreach (var raw in (output ?? "").Replace("\r", "").Split('\n'))
             {
                 if (raw.StartsWith(ErrMark)) { s.Errors.Add(raw.Substring(ErrMark.Length).Trim()); continue; }
-                if (raw == PsMark || raw == StatsMark || raw == HostMark || raw == DiskMark)
+                if (raw.StartsWith(WarnMark)) { s.Warnings.Add(raw.Substring(WarnMark.Length).Trim()); continue; }
+                if (raw == PsMark || raw == StatsMark || raw == HostMark || raw == DiskMark || raw == GpuMark)
                 {
                     Flush();
                     current = raw;
@@ -323,6 +336,30 @@ namespace DockerMonitor.Monitoring
         }
 
         /// <summary>LC_ALL=C df -P -B1: 장치 크기 사용 가용 용량% 마운트(공백 포함 가능).</summary>
+        /// <summary>nvidia-smi csv(noheader, nounits): "index, name, 사용률, 사용 MiB, 전체 MiB". 이름에 쉼표가 있을 수 있어 앞 1칸·뒤 3칸으로 자른다.
+        /// 값을 못 주는 칸은 [N/A]. index 가 숫자가 아닌 줄(오류 문구)은 버린다.</summary>
+        public static List<GpuInfo> ParseGpus(IEnumerable<string> lines)
+        {
+            var list = new List<GpuInfo>();
+            foreach (var line in lines)
+            {
+                var raw = line.Split(',');
+                var f = raw.Select(x => x.Trim()).ToArray();
+                if (f.Length < 5 || !int.TryParse(f[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var index)) continue;
+                double? Num(string x) => double.TryParse(x, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : (double?)null;
+                long MiB(string x) => (long)((Num(x) ?? 0) * 1048576);
+                list.Add(new GpuInfo
+                {
+                    Index = index,
+                    Name = string.Join(",", raw.Skip(1).Take(raw.Length - 4)).Trim(),
+                    Utilization = Num(f[f.Length - 3]),
+                    MemUsed = MiB(f[f.Length - 2]),
+                    MemTotal = MiB(f[f.Length - 1]),
+                });
+            }
+            return list;
+        }
+
         public static List<DiskInfo> ParseDf(IEnumerable<string> lines) =>
             lines.Where(l => l.StartsWith("/"))
                 .Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries))

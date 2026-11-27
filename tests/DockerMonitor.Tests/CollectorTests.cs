@@ -31,6 +31,110 @@ namespace DockerMonitor.Tests
             "/dev/nvme0n1p2 500000000000 90000000000 386000000000  19% /",
             "/dev/sdb1 1000 250 750 25% /mnt/my disk");
 
+        // nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits
+        const string GpuSection = "@@GPU@@\n0, NVIDIA GeForce RTX 3090, 35, 6144, 24576\n1, NVIDIA A100-SXM4-40GB, 0, 0, 40960\n";
+
+        [Fact]
+        public void Build_ParsesGpusAndKeepsHistory()
+        {
+            var c = new Collector();
+            var t0 = DateTime.Now;
+            var snap = c.Build(Output(Stats(1_000, 100_000), "cpu  100 0 100 800 0 0 0 0 0 0") + "\n" + GpuSection, t0);
+
+            Assert.Equal(2, snap.Gpus.Count);
+            var g = snap.Gpus[0];
+            Assert.Equal(0, g.Index);
+            Assert.Equal("NVIDIA GeForce RTX 3090", g.Name);
+            Assert.Equal(35, g.Utilization.Value, 6);
+            Assert.Equal(6144L * 1048576, g.MemUsed);
+            Assert.Equal(24576L * 1048576, g.MemTotal);
+            Assert.Equal(25, g.MemPercent.Value, 6);
+            Assert.Equal(2, snap.Disks.Count);                     // GPU 줄이 디스크로 섞이지 않는다
+
+            c.Build(Output(Stats(2_000, 200_000), "cpu  130 0 110 850 10 0 0 0 0 0") + "\n" + GpuSection, t0.AddSeconds(3));
+            Assert.Equal(new[] { 0, 1 }, c.Gpu.Keys);
+            Assert.Equal(2, c.Gpu[0].Util.Count);
+            Assert.Equal(2, c.Gpu[1].Mem.Count);
+            Assert.Equal(0, c.Gpu[1].Mem[1].Value, 6);
+        }
+
+        [Fact]
+        public void Build_NoGpu_EmptyListNoHistory()
+        {
+            var c = new Collector();
+            var snap = c.Build(Output(Stats(1_000, 100_000), "cpu  100 0 100 800 0 0 0 0 0 0"), DateTime.Now);
+            Assert.Empty(snap.Gpus);
+            Assert.Empty(c.Gpu);
+            Assert.Empty(snap.Warnings);
+        }
+
+        [Fact]
+        public void ParseGpus_NotAvailableValuesAndCommaInName()
+        {
+            // 사용률·메모리를 못 주는 GPU 는 [N/A]. 이름에 쉼표가 있어도 앞(index)·뒤 3칸으로 자른다. 오류 문구 줄은 버린다
+            var gpus = RemoteScript.ParseGpus(new[]
+            {
+                "0, Tesla K80, rev 2, [N/A], 100, 11441",
+                "1, NVIDIA GH200 480GB, 12, [N/A], [N/A]",
+                "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
+            });
+            Assert.Equal(2, gpus.Count);
+            Assert.Equal("Tesla K80, rev 2", gpus[0].Name);
+            Assert.Null(gpus[0].Utilization);
+            Assert.Equal(100L * 1048576, gpus[0].MemUsed);
+            Assert.Equal(12, gpus[1].Utilization.Value, 6);
+            Assert.Null(gpus[1].MemPercent);
+        }
+
+        [Fact]
+        public void Build_GpuQueryFailed_WarningNotError()
+        {
+            // GPU 를 못 읽어도 갱신은 실패하지 않고 경고만 남는다
+            var snap = new Collector().Build(Output(Stats(1_000, 100_000), "cpu  100 0 100 800 0 0 0 0 0 0") +
+                "\n@@WARN@@ GPU 정보를 읽지 못했습니다: NVIDIA-SMI has failed\n", DateTime.Now);
+            Assert.Empty(snap.Gpus);
+            Assert.Equal(2, snap.Containers.Count);
+            Assert.Contains("GPU", Assert.Single(snap.Warnings));
+        }
+
+        [Fact]
+        public void CollectScript_QueriesNvidiaSmiWithTimeout()
+        {
+            Assert.Contains("nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits", RemoteScript.Collect);
+            Assert.Contains("timeout 5", RemoteScript.Collect);
+        }
+
+        /// <summary>갱신 스크립트의 GPU 부분을 실제 sh 로, 가짜 nvidia-smi 를 PATH 앞에 두고 돌린다(정상·실패·없음). Git for Windows 의 sh 가 없으면 건너뜀.</summary>
+        [Theory]
+        [InlineData("echo '0, Fake GPU, 7, 100, 1000'", "@@GPU@@\n0, Fake GPU, 7, 100, 1000")]
+        [InlineData("echo 'NVIDIA-SMI has failed'; exit 9", "@@WARN@@ GPU 정보를 읽지 못했습니다: NVIDIA-SMI has failed")]
+        [InlineData(null, "")]
+        public void CollectScript_GpuPartRunsInRealShell(string fakeBody, string expected)
+        {
+            const string sh = @"C:\Program Files\Git\usr\bin\sh.exe";
+            if (!System.IO.File.Exists(sh)) return;
+            var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dm-gpu-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            try
+            {
+                if (fakeBody != null)
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "nvidia-smi"), "#!/bin/sh\n" + fakeBody + "\n");
+                var lines = RemoteScript.Collect.Split('\n');
+                var gpuPart = string.Join("\n", lines.SkipWhile(l => !l.Contains("nvidia-smi >/dev/null")));
+                var psi = new System.Diagnostics.ProcessStartInfo(sh) { RedirectStandardOutput = true, UseShellExecute = false };
+                psi.ArgumentList.Add("-c");
+                // 가짜 nvidia-smi 폴더를 PATH 맨 앞에(없음 시험은 진짜 nvidia-smi 가 PATH 에 없다고 보고 빈 폴더만)
+                psi.ArgumentList.Add("chmod +x \"$0\"/nvidia-smi 2>/dev/null; PATH=\"$0:/usr/bin:/bin\"\n" + gpuPart);
+                psi.ArgumentList.Add("/" + char.ToLowerInvariant(dir[0]) + dir.Substring(2).Replace('\\', '/')); // C:\x → /c/x (PATH 의 : 와 겹치지 않게)
+                psi.StandardOutputEncoding = System.Text.Encoding.UTF8;
+                using var p = System.Diagnostics.Process.Start(psi);
+                var output = p.StandardOutput.ReadToEnd().Replace("\r", "").Trim();
+                p.WaitForExit();
+                Assert.Equal(expected, output);
+            }
+            finally { System.IO.Directory.Delete(dir, true); }
+        }
+
         [Fact]
         public void Build_ParsesContainersHostAndDisks()
         {
