@@ -93,8 +93,47 @@ namespace DockerMonitor.Monitoring
         /// <summary>단계 결과가 성공인지(204 완료, 304 이미 그 상태, healthy).</summary>
         public static bool StepSucceeded(string result) => result == "204" || result == "304" || result == "healthy";
 
+        /// <summary>셸 작은따옴표 인용. 안의 ' 는 '\'' 로 바꾼다.</summary>
+        public static string ShellQuote(string s) => "'" + (s ?? "").Replace("'", "'\\''") + "'";
+
+        /// <summary>id 는 Docker API 가 준 16진수만 받는다 — 셸에 그대로 들어가므로.</summary>
+        public static string CheckId(string id)
+        {
+            if (string.IsNullOrEmpty(id) || !id.All(Uri.IsHexDigit)) throw new ArgumentException("컨테이너 id 가 올바르지 않습니다");
+            return id;
+        }
+
+        const string ExecMark = "@@EXEC@@";
+
+        /// <summary>
+        /// 컨테이너 안에서 명령 한 번 실행(docker exec, tty 없음). 실행마다 새 셸이라 cd 가 이어지지 않으므로
+        /// 직전 작업 폴더(cwd)로 먼저 옮기고, 끝에 종료 코드와 새 작업 폴더를 표시 줄로 붙인다.
+        /// </summary>
+        public static string Exec(string id, string command, string cwd)
+        {
+            var inner = (string.IsNullOrEmpty(cwd) ? "" : "cd " + ShellQuote(cwd) + " 2>/dev/null\n")
+                + command + "\nrc=$?; printf '\\n" + ExecMark + " %s %s\\n' \"$rc\" \"$(pwd)\"";
+            return $"docker exec {CheckId(id)} sh -c {ShellQuote(inner)} 2>&1";
+        }
+
+        /// <summary>Exec 출력 → (본문, 종료 코드, 작업 폴더). 표시 줄이 없으면(exit 등) 코드·폴더는 null.</summary>
+        public static (string Output, int? ExitCode, string Cwd) ParseExec(string output)
+        {
+            output = (output ?? "").Replace("\r\n", "\n");
+            var at = output.LastIndexOf("\n" + ExecMark + " ", StringComparison.Ordinal);
+            if (at < 0) return (output, null, null);
+            var tail = output.Substring(at + ExecMark.Length + 2).TrimEnd('\n');
+            var sp = tail.IndexOf(' ');
+            int? code = sp > 0 && int.TryParse(tail.Substring(0, sp), out var c) ? c : (int?)null;
+            return (output.Substring(0, at), code, sp > 0 ? tail.Substring(sp + 1) : null);
+        }
+
+        /// <summary>대화형 터미널용 원격 명령: bash 가 있으면 bash, 없으면 sh.</summary>
+        public static string InteractiveShell(string id) =>
+            $"docker exec -it {CheckId(id)} sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'";
+
         /// <summary>로그는 API 응답이 멀티플렉스 바이너리라 docker CLI 로 받는다.</summary>
-        public static string Logs(string id, int tail) => $"docker logs --tail {tail} --timestamps {id} 2>&1";
+        public static string Logs(string id, int tail) => $"docker logs --tail {tail} --timestamps {CheckId(id)} 2>&1";
 
         /// <summary>원시 출력을 구획별로 나눈다.</summary>
         public sealed class Sections
